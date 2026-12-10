@@ -2072,10 +2072,11 @@ function renderCollectors() {
         <div id="col-scatter-note" style="font-family:var(--mono);font-size:12px;color:var(--muted)"></div>
         <div style="margin-left:auto;display:flex;gap:4px">
           <button class="sort-btn${window._colScatterLog !== false ? ' active' : ''}" onclick="setColScatterScale(true)" title="Spreads the small collectors out; the volumes run from under 1 point to over 10,000">Log</button>
-          <button class="sort-btn${window._colScatterLog === false ? ' active' : ''}" onclick="setColScatterScale(false)" title="True proportional spacing, which crowds everyone but the largest few to the left">Linear</button>
+          <button class="sort-btn${window._colScatterLog === false ? ' active' : ''}" onclick="setColScatterScale(false)" title="True proportional spacing, which crowds everyone but the largest few together">Linear</button>
+          <button class="sort-btn${window._colScatterBig ? ' active' : ''}" onclick="setColScatterBig(!window._colScatterBig)" title="Give the chart most of the screen height">${window._colScatterBig ? 'Collapse' : 'Expand'}</button>
         </div>
       </div>
-      <div style="height:500px"><canvas id="col-scatter"></canvas></div>
+      <div style="height:${window._colScatterBig ? '82vh' : '500px'}"><canvas id="col-scatter"></canvas></div>
     </div>
     <div class="col-grid">${cards}</div>
     <div style="font-size:12px;color:var(--muted);font-style:italic;margin-top:4px">
@@ -2333,6 +2334,10 @@ function renderManagers() {
 // 21,000 to 1. On a linear axis all but a few points collapse onto the left edge.
 window._colScatterLog = true;
 function setColScatterScale(log) { window._colScatterLog = !!log; renderCollectors(); }
+// Expanded height. Chart.js sizes to its container, and the container is rebuilt
+// by renderCollectors, so toggling this and re-rendering is all it takes.
+window._colScatterBig = false;
+function setColScatterBig(big) { window._colScatterBig = !!big; renderCollectors(); }
 
 function buildCollectorScatter(collectors, range) {
   const id = 'col-scatter';
@@ -2349,11 +2354,13 @@ function buildCollectorScatter(collectors, range) {
   const scorePossible = c => range ? (c.available || 0) : (c.totalPossible || 0);
 
   const useLog = window._colScatterLog !== false;
-  // A log axis cannot place zero. Those collectors are dropped from the plot and
-  // counted in the caption rather than silently disappearing.
+  // Volume is on the vertical now, so it is the vertical that a log scale cannot
+  // place a zero on. Those collectors are dropped from the plot and counted in
+  // the caption rather than silently disappearing.
   const plotted = collectors.filter(c => volOf(c) > 0 || !useLog);
   const dropped = collectors.length - plotted.length;
-  const pts = plotted.map(c => ({ x: volOf(c), y: c.score, c }));
+  // Score across, volume up: the reading is "how well" against "how much".
+  const pts = plotted.map(c => ({ x: c.score, y: volOf(c), c }));
 
   const note = document.getElementById('col-scatter-note');
   if (note) {
@@ -2367,13 +2374,12 @@ function buildCollectorScatter(collectors, range) {
   // Ticks on the 1-2-5 sequence rather than one per decade. Whole decades are
   // perfectly even but far too coarse here: nearly every collector sits between
   // 100 and 10,000, so a decade axis gave that span two gaps to resolve it and
-  // spent the rest of the width on empty margin. 1-2-5 is the usual log
-  // convention and triples the resolution where the collectors actually are.
+  // spent the rest of the length on empty margin.
   //
-  // The bounds now snap to the nearest step outside the data instead of the
-  // nearest decade, which is what removes the dead run below the smallest
-  // collector and above the largest.
-  const volsAll = pts.map(p => p.x).filter(v => v > 0);
+  // The bounds snap to the nearest step outside the data instead of the nearest
+  // decade, which removes the dead run below the smallest collector and above
+  // the largest.
+  const volsAll = pts.map(p => p.y).filter(v => v > 0);
   const step125 = (v, up) => {
     const e = Math.floor(Math.log10(v));
     const base = Math.pow(10, e);
@@ -2386,36 +2392,45 @@ function buildCollectorScatter(collectors, range) {
   };
   const dataLo = volsAll.length ? Math.min(...volsAll) : 1;
   const dataHi = volsAll.length ? Math.max(...volsAll) : 10;
-  const decLo = step125(dataLo, false);
-  const decHi = step125(dataHi, true);
-  // Thin the sequence when the span is wide enough that 1-2-5 would crowd the
-  // labels: 1-5, then decades, rather than letting them overlap.
+  const volLo = step125(dataLo, false);
+  const volHi = step125(dataHi, true);
   const seqFor = mult => {
     const out = [];
-    for (let e = Math.floor(Math.log10(decLo)); e <= Math.ceil(Math.log10(decHi)); e++) {
+    for (let e = Math.floor(Math.log10(volLo)); e <= Math.ceil(Math.log10(volHi)); e++) {
       for (const m of mult) {
         const v = m * Math.pow(10, e);
-        if (v >= decLo * 0.9999 && v <= decHi * 1.0001) out.push(v);
+        if (v >= volLo * 0.9999 && v <= volHi * 1.0001) out.push(v);
       }
     }
     return out.sort((a, b) => a - b);
   };
-  let xTicks = seqFor([1, 2, 5]);
-  if (xTicks.length > 12) xTicks = seqFor([1, 5]);
-  if (xTicks.length > 12) xTicks = seqFor([1]);
+  // Thin the sequence as the span widens so the labels cannot overlap. The
+  // vertical takes more ticks than the horizontal did, since they stack rather
+  // than run side by side.
+  let volTicks = seqFor([1, 2, 5]);
+  if (volTicks.length > 16) volTicks = seqFor([1, 5]);
+  if (volTicks.length > 16) volTicks = seqFor([1]);
 
-  const loScore = Math.min(...pts.map(p => p.y));
-  const yMin = Math.max(0, Math.floor((loScore - 4) / 5) * 5);
+  // The score axis starts below the weakest score rather than at zero, which on
+  // these distributions reclaims about half the width. It does exaggerate the
+  // gaps, so it never starts above a score and falls back to 0 when the data
+  // reaches it.
+  const loScore = Math.min(...pts.map(p => p.x));
+  const scoreMin = Math.max(0, Math.floor((loScore - 4) / 5) * 5);
 
-  const xs = pts.map(p => p.x).sort((a, b) => a - b);
-  const ys = pts.map(p => p.y).sort((a, b) => a - b);
-  const med = arr => arr.length % 2 ? arr[(arr.length - 1) / 2] : (arr[arr.length / 2 - 1] + arr[arr.length / 2]) / 2;
-  const medX = med(xs), medY = med(ys);
+  const med = arr => {
+    const a = [...arr].sort((x, y) => x - y);
+    return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+  };
+  const medScore = med(pts.map(p => p.x));
+  const medVol   = med(pts.map(p => p.y));
 
   // Names on every point would be unreadable at 30-odd collectors, so only the
   // weakest few are labelled -- they are the ones worth identifying without a
   // hover. Everything else is one hover or click away.
-  const label = new Set([...pts].sort((a, b) => a.y - b.y).slice(0, 5).map(p => p.c.name));
+  const label = new Set([...pts].sort((a, b) => a.x - b.x).slice(0, 5).map(p => p.c.name));
+
+  const fmtVol = n => n >= 1000000 ? (n / 1000000) + 'M' : n >= 1000 ? (n / 1000) + 'K' : String(n);
 
   const guides = {
     id: 'colScatterGuides',
@@ -2424,12 +2439,13 @@ function buildCollectorScatter(collectors, range) {
       if (!area) return;
       ctx.save();
       // Median crosshair: the quadrants are what make this readable as dispersion
-      // -- high volume with a low score sits bottom-right and is the costly case.
+      // rather than a cloud. With score across and volume up, high volume and a
+      // low score is top-left and is the costly case.
       ctx.strokeStyle = 'rgba(255,255,255,.18)';
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1;
-      const px = scales.x.getPixelForValue(medX);
-      const py = scales.y.getPixelForValue(medY);
+      const px = scales.x.getPixelForValue(medScore);
+      const py = scales.y.getPixelForValue(medVol);
       if (px >= area.left && px <= area.right) {
         ctx.beginPath(); ctx.moveTo(px, area.top); ctx.lineTo(px, area.bottom); ctx.stroke();
       }
@@ -2439,8 +2455,10 @@ function buildCollectorScatter(collectors, range) {
       ctx.setLineDash([]);
       ctx.fillStyle = 'rgba(238,238,238,.45)';
       ctx.font = '11px ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      if (px >= area.left && px <= area.right - 90) ctx.fillText('median ' + medScore.toFixed(1) + '%', px + 4, area.top + 12);
       ctx.textAlign = 'right';
-      if (py >= area.top + 10 && py <= area.bottom) ctx.fillText('median ' + medY.toFixed(1) + '%', area.right - 4, py - 4);
+      if (py >= area.top + 10 && py <= area.bottom) ctx.fillText('median ' + fmtVol(Math.round(medVol)) + ' pts', area.right - 4, py - 4);
       ctx.restore();
 
       ctx.save();
@@ -2448,8 +2466,8 @@ function buildCollectorScatter(collectors, range) {
       ctx.fillStyle = 'rgba(238,238,238,.85)';
       ctx.textBaseline = 'middle';
       // Two collectors with similar volume and score printed their names on top of
-      // each other. Each label now takes the first free slot of a few candidates,
-      // and is dropped rather than drawn illegibly over another one.
+      // each other. Each label takes the first free slot of a few candidates, and
+      // is dropped rather than drawn illegibly over another one.
       const placed = [];
       const clear = box => !placed.some(b =>
         box.l < b.r + 2 && box.r + 2 > b.l && box.t < b.b + 2 && box.b + 2 > b.t);
@@ -2482,8 +2500,8 @@ function buildCollectorScatter(collectors, range) {
         parsing: false,
         pointRadius: 6,
         pointHoverRadius: 9,
-        backgroundColor: pts.map(p => sc(p.y) + 'cc'),
-        borderColor: pts.map(p => sc(p.y)),
+        backgroundColor: pts.map(p => sc(p.x) + 'cc'),
+        borderColor: pts.map(p => sc(p.x)),
         borderWidth: 1.5,
       }]
     },
@@ -2503,10 +2521,10 @@ function buildCollectorScatter(collectors, range) {
               const c = p.c;
               const n = c.projects.length;
               const outstanding = (c.totalPossible || 0) - (c.totalEarned || 0);
-              const lines = [`${p.y.toFixed(1)}% — ${Math.round(scoreEarned(c)).toLocaleString()} of ${Math.round(scorePossible(c)).toLocaleString()} pts${range ? ' this period' : ''}`];
+              const lines = [`${p.x.toFixed(1)}% — ${Math.round(scoreEarned(c)).toLocaleString()} of ${Math.round(scorePossible(c)).toLocaleString()} pts${range ? ' this period' : ''}`];
               // Only worth a second line when volume is not the score's own
               // denominator, which is exactly when a range is selected.
-              if (range) lines.push(`${Math.round(p.x).toLocaleString()} pts possible in total`);
+              if (range) lines.push(`${Math.round(p.y).toLocaleString()} pts possible in total`);
               lines.push(`${Math.round(outstanding).toLocaleString()} pts outstanding · ${n} project${n !== 1 ? 's' : ''}`);
               return lines;
             }
@@ -2515,36 +2533,25 @@ function buildCollectorScatter(collectors, range) {
       },
       scales: {
         x: {
+          type: 'linear',
+          min: scoreMin, max: 100,
+          title: { display: true, text: 'Score — % completed in the selected period', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => v + '%' },
+          grid: { color: 'rgba(58,110,90,.35)' },
+        },
+        y: {
           type: useLog ? 'logarithmic' : 'linear',
-          ...(useLog ? { min: decLo, max: decHi } : {}),
+          ...(useLog ? { min: volLo, max: volHi } : {}),
           title: { display: true, text: `Volume — possible points${useLog ? ' (log scale)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
           // Chart.js otherwise fills a log axis with every minor step it can fit,
           // which is what made the labels crowd together in the first place.
-          afterBuildTicks: useLog ? axis => { axis.ticks = xTicks.map(v => ({ value: v })); } : undefined,
+          afterBuildTicks: useLog ? axis => { axis.ticks = volTicks.map(v => ({ value: v })); } : undefined,
           ticks: {
             color: '#eeeeee',
             font: { family: 'Outfit', size: 12 },
             autoSkip: false,
-            maxRotation: 0,
-            callback: v => {
-              const n = Number(v);
-              if (n >= 1000000) return (n / 1000000) + 'M';
-              if (n >= 1000) return (n / 1000) + 'K';
-              if (n >= 1) return String(n);
-              return String(n);           // sub-point volumes do exist: 0.5 pts
-            }
+            callback: v => fmtVol(Number(v)),
           },
-          grid: { color: 'rgba(58,110,90,.35)' },
-        },
-        y: {
-          // The floor follows the weakest score instead of sitting at zero, which
-          // on these distributions reclaims about half the panel. It does
-          // exaggerate the gaps -- a 95 beside a 99 looks further apart than it
-          // is -- so the axis never starts above a score, the lowest tick is
-          // always drawn, and it falls back to 0 whenever the data reaches it.
-          min: yMin, max: 100,
-          title: { display: true, text: 'Score — % completed in the selected period', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
-          ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => v + '%' },
           grid: { color: 'rgba(58,110,90,.35)' },
         }
       }
