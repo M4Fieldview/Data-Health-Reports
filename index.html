@@ -2066,12 +2066,26 @@ function renderCollectors() {
       <div class="slabel" style="margin:0">Collector Performance — ${rangeLabel} · ${typeLabel}</div>
       <div style="font-family:var(--mono);font-size:13px;color:var(--muted)">${uniqueCount} collector${uniqueCount!==1?'s':''}</div>
     </div>
+    <div class="cc" style="margin-bottom:16px">
+      <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+        <div class="cc-title" style="margin:0">Volume vs Score</div>
+        <div id="col-scatter-note" style="font-family:var(--mono);font-size:12px;color:var(--muted)"></div>
+        <div style="margin-left:auto;display:flex;gap:4px">
+          <button class="sort-btn${window._colScatterLog !== false ? ' active' : ''}" onclick="setColScatterScale(true)" title="Spreads the small collectors out; the volumes run from under 1 point to over 10,000">Log</button>
+          <button class="sort-btn${window._colScatterLog === false ? ' active' : ''}" onclick="setColScatterScale(false)" title="True proportional spacing, which crowds everyone but the largest few to the left">Linear</button>
+        </div>
+      </div>
+      <div style="height:360px"><canvas id="col-scatter"></canvas></div>
+    </div>
     <div class="col-grid">${cards}</div>
     <div style="font-size:12px;color:var(--muted);font-style:italic;margin-top:4px">
       ${range
         ? `Score is points completed in the ${rangeLabel} divided by the points that were available to complete in it — work outstanding at the start, plus scope added since. Collectors who completed nothing in this period are not listed.`
         : `Score is each collector's own points earned against their own points possible, weighted across their projects. Two people on one project can and do score differently.`}
     </div>`;
+
+  // After innerHTML, or the canvas does not exist yet.
+  buildCollectorScatter(collectors, range);
 
   // Rebuild the open panel against the list just computed. A range that excludes
   // the person -- the zero-activity filter drops them from windowed ranges, and a
@@ -2301,6 +2315,155 @@ function renderManagers() {
     </div>`;
 }
 
+// ── Collector dispersion ──────────────────────────────────────────────────────
+// Volume against quality: how much work a collector was responsible for in the
+// filtered period, against the share of it they completed.
+//
+// X is the score's own denominator, so a point's height is exactly its x value
+// divided into the points earned -- the chart and the cards can never disagree.
+// In a windowed range that is the points available to complete in the window; on
+// Latest Run and All it is their total points possible.
+//
+// Log scale by default because the spread is extreme: on the 2026-11-17 run the
+// largest collector carried 10,452 points and the smallest 0.5, a ratio of about
+// 21,000 to 1. On a linear axis all but a few points collapse onto the left edge.
+window._colScatterLog = true;
+function setColScatterScale(log) { window._colScatterLog = !!log; renderCollectors(); }
+
+function buildCollectorScatter(collectors, range) {
+  const id = 'col-scatter';
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (CH[id]) { CH[id].destroy(); delete CH[id]; }
+
+  // The volume axis has to be the denominator the score was computed from.
+  const volOf = c => range ? (c.available || 0) : (c.totalPossible || 0);
+  const earnOf = c => range ? (c.earned || 0) : (c.totalEarned || 0);
+
+  const useLog = window._colScatterLog !== false;
+  // A log axis cannot place zero. Those collectors are dropped from the plot and
+  // counted in the caption rather than silently disappearing.
+  const plotted = collectors.filter(c => volOf(c) > 0 || !useLog);
+  const dropped = collectors.length - plotted.length;
+  const pts = plotted.map(c => ({ x: volOf(c), y: c.score, c }));
+
+  const note = document.getElementById('col-scatter-note');
+  if (note) {
+    note.textContent = pts.length
+      ? `${pts.length} collector${pts.length !== 1 ? 's' : ''}` + (dropped ? ` · ${dropped} with no points not shown` : '')
+      : 'No collectors to plot';
+  }
+
+  if (!pts.length) return;
+
+  const xs = pts.map(p => p.x).sort((a, b) => a - b);
+  const ys = pts.map(p => p.y).sort((a, b) => a - b);
+  const med = arr => arr.length % 2 ? arr[(arr.length - 1) / 2] : (arr[arr.length / 2 - 1] + arr[arr.length / 2]) / 2;
+  const medX = med(xs), medY = med(ys);
+
+  // Names on every point would be unreadable at 30-odd collectors, so only the
+  // weakest few are labelled -- they are the ones worth identifying without a
+  // hover. Everything else is one hover or click away.
+  const label = new Set([...pts].sort((a, b) => a.y - b.y).slice(0, 5).map(p => p.c.name));
+
+  const guides = {
+    id: 'colScatterGuides',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea: area, scales } = chart;
+      if (!area) return;
+      ctx.save();
+      // Median crosshair: the quadrants are what make this readable as dispersion
+      // -- high volume with a low score sits bottom-right and is the costly case.
+      ctx.strokeStyle = 'rgba(255,255,255,.18)';
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1;
+      const px = scales.x.getPixelForValue(medX);
+      const py = scales.y.getPixelForValue(medY);
+      if (px >= area.left && px <= area.right) {
+        ctx.beginPath(); ctx.moveTo(px, area.top); ctx.lineTo(px, area.bottom); ctx.stroke();
+      }
+      if (py >= area.top && py <= area.bottom) {
+        ctx.beginPath(); ctx.moveTo(area.left, py); ctx.lineTo(area.right, py); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(238,238,238,.45)';
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.textAlign = 'right';
+      if (py >= area.top + 10 && py <= area.bottom) ctx.fillText('median ' + medY.toFixed(1) + '%', area.right - 4, py - 4);
+      ctx.restore();
+
+      ctx.save();
+      ctx.font = '12px Outfit, system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(238,238,238,.8)';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      chart.getDatasetMeta(0).data.forEach((pt, i) => {
+        const p = pts[i];
+        if (!p || !label.has(p.c.name)) return;
+        const name = cleanCollectorName(p.c.name);
+        const right = pt.x + 8 + ctx.measureText(name).width < area.right;
+        ctx.textAlign = right ? 'left' : 'right';
+        ctx.fillText(name, pt.x + (right ? 8 : -8), pt.y);
+      });
+      ctx.restore();
+    }
+  };
+
+  CH[id] = new Chart(el, {
+    type: 'scatter',
+    data: {
+      datasets: [{
+        data: pts,
+        parsing: false,
+        pointRadius: 6,
+        pointHoverRadius: 9,
+        backgroundColor: pts.map(p => sc(p.y) + 'cc'),
+        borderColor: pts.map(p => sc(p.y)),
+        borderWidth: 1.5,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      onClick: (e, els) => { if (els.length) openCollectorPanel(pts[els[0].index].c); },
+      onHover: (e, els) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          ...TIP(),
+          callbacks: {
+            title: items => cleanCollectorName(pts[items[0].dataIndex].c.name),
+            label: item => {
+              const p = pts[item.dataIndex];
+              const n = p.c.projects.length;
+              return [
+                `${p.y.toFixed(1)}% of ${Math.round(p.x).toLocaleString()} pts`,
+                `${Math.round(earnOf(p.c)).toLocaleString()} completed, ${Math.round(p.x - earnOf(p.c)).toLocaleString()} outstanding`,
+                `${n} project${n !== 1 ? 's' : ''}`
+              ];
+            }
+          }
+        }
+      },
+      scales: {
+        x: {
+          type: useLog ? 'logarithmic' : 'linear',
+          title: { display: true, text: `Volume — total points${useLog ? ' (log scale)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => Number(v).toLocaleString() },
+          grid: { color: 'rgba(58,110,90,.35)' },
+        },
+        y: {
+          min: 0, max: 100,
+          title: { display: true, text: 'Score — % of those points completed', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => v + '%' },
+          grid: { color: 'rgba(58,110,90,.35)' },
+        }
+      }
+    },
+    plugins: [guides]
+  });
+}
+
 // ══════════════════════════════════════════
 //  COLLECTOR PANEL
 // ══════════════════════════════════════════
@@ -2483,6 +2646,12 @@ function renderTrendHeat(allNames, activeDates) {
 // ══════════════════════════════════════════
 //  CHART HELPERS
 // ══════════════════════════════════════════
+// The same strip-the-org-suffix rule three local copies already apply; the
+// scatter needs it outside renderCollectors and openCollectorPanel.
+function cleanCollectorName(n) {
+  return String(n || '').replace(/_LandscapesM4/i, '').replace(/_landscapesm4/i, '').replace(/_/g, ' ');
+}
+
 function TIP() { return {backgroundColor:'#161b27',borderColor:'#21293d',borderWidth:1,titleFont:{family:'Outfit',size:15},bodyColor:'#4e6280',titleColor:'#e2e8f0'}; }
 function XS()  { return {ticks:{color:'#eeeeee',font:{family:'Outfit',size:14}},grid:{color:'rgba(58,110,90,.5)'}}; }
 function YS()  { return {ticks:{color:'#eeeeee',font:{family:'Outfit',size:14}},grid:{color:'rgba(58,110,90,.5)'}}; }
