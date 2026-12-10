@@ -2364,13 +2364,48 @@ function buildCollectorScatter(collectors, range) {
 
   if (!pts.length) return;
 
-  // Whole decades either side of the data, so a log axis starts and ends on a
-  // tick and every interval on screen is the same width. Without this the ticks
-  // land wherever the data happens to fall -- 20, 30, 40, 50, 70, 100, 150 -- and
-  // the gaps between labels are all different.
+  // Ticks on the 1-2-5 sequence rather than one per decade. Whole decades are
+  // perfectly even but far too coarse here: nearly every collector sits between
+  // 100 and 10,000, so a decade axis gave that span two gaps to resolve it and
+  // spent the rest of the width on empty margin. 1-2-5 is the usual log
+  // convention and triples the resolution where the collectors actually are.
+  //
+  // The bounds now snap to the nearest step outside the data instead of the
+  // nearest decade, which is what removes the dead run below the smallest
+  // collector and above the largest.
   const volsAll = pts.map(p => p.x).filter(v => v > 0);
-  const decLo = volsAll.length ? Math.pow(10, Math.floor(Math.log10(Math.min(...volsAll)))) : 1;
-  const decHi = volsAll.length ? Math.pow(10, Math.ceil(Math.log10(Math.max(...volsAll)))) : 10;
+  const step125 = (v, up) => {
+    const e = Math.floor(Math.log10(v));
+    const base = Math.pow(10, e);
+    const m = v / base;
+    const steps = [1, 2, 5, 10];
+    if (up) { for (const x of steps) if (x >= m - 1e-9) return x * base; return 10 * base; }
+    let r = 1;
+    for (const x of steps) if (x <= m + 1e-9) r = x;
+    return r * base;
+  };
+  const dataLo = volsAll.length ? Math.min(...volsAll) : 1;
+  const dataHi = volsAll.length ? Math.max(...volsAll) : 10;
+  const decLo = step125(dataLo, false);
+  const decHi = step125(dataHi, true);
+  // Thin the sequence when the span is wide enough that 1-2-5 would crowd the
+  // labels: 1-5, then decades, rather than letting them overlap.
+  const seqFor = mult => {
+    const out = [];
+    for (let e = Math.floor(Math.log10(decLo)); e <= Math.ceil(Math.log10(decHi)); e++) {
+      for (const m of mult) {
+        const v = m * Math.pow(10, e);
+        if (v >= decLo * 0.9999 && v <= decHi * 1.0001) out.push(v);
+      }
+    }
+    return out.sort((a, b) => a - b);
+  };
+  let xTicks = seqFor([1, 2, 5]);
+  if (xTicks.length > 12) xTicks = seqFor([1, 5]);
+  if (xTicks.length > 12) xTicks = seqFor([1]);
+
+  const loScore = Math.min(...pts.map(p => p.y));
+  const yMin = Math.max(0, Math.floor((loScore - 4) / 5) * 5);
 
   const xs = pts.map(p => p.x).sort((a, b) => a - b);
   const ys = pts.map(p => p.y).sort((a, b) => a - b);
@@ -2482,16 +2517,10 @@ function buildCollectorScatter(collectors, range) {
         x: {
           type: useLog ? 'logarithmic' : 'linear',
           ...(useLog ? { min: decLo, max: decHi } : {}),
-          title: { display: true, text: `Volume — possible points${useLog ? ' (log scale, ×10 per step)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
-          // One tick per decade. Chart.js otherwise fills a log axis with every
-          // minor step it can fit, which is what made the labels crowd together.
-          afterBuildTicks: useLog ? axis => {
-            const out = [];
-            for (let e = Math.round(Math.log10(decLo)); e <= Math.round(Math.log10(decHi)); e++) {
-              out.push({ value: Math.pow(10, e) });
-            }
-            axis.ticks = out;
-          } : undefined,
+          title: { display: true, text: `Volume — possible points${useLog ? ' (log scale)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          // Chart.js otherwise fills a log axis with every minor step it can fit,
+          // which is what made the labels crowd together in the first place.
+          afterBuildTicks: useLog ? axis => { axis.ticks = xTicks.map(v => ({ value: v })); } : undefined,
           ticks: {
             color: '#eeeeee',
             font: { family: 'Outfit', size: 12 },
@@ -2508,10 +2537,12 @@ function buildCollectorScatter(collectors, range) {
           grid: { color: 'rgba(58,110,90,.35)' },
         },
         y: {
-          // Fixed 0-100. Cutting the axis to fit the data spreads the points but
-          // exaggerates the gaps between them, and a 95 against a 99 then looks
-          // like a real difference. The room comes from the canvas instead.
-          min: 0, max: 100,
+          // The floor follows the weakest score instead of sitting at zero, which
+          // on these distributions reclaims about half the panel. It does
+          // exaggerate the gaps -- a 95 beside a 99 looks further apart than it
+          // is -- so the axis never starts above a score, the lowest tick is
+          // always drawn, and it falls back to 0 whenever the data reaches it.
+          min: yMin, max: 100,
           title: { display: true, text: 'Score — % completed in the selected period', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
           ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => v + '%' },
           grid: { color: 'rgba(58,110,90,.35)' },
