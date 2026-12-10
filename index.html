@@ -2316,13 +2316,17 @@ function renderManagers() {
 }
 
 // ── Collector dispersion ──────────────────────────────────────────────────────
-// Volume against quality: how much work a collector was responsible for in the
-// filtered period, against the share of it they completed.
+// Volume against quality: how much work a collector is responsible for, against
+// the share of it they completed in the filtered period.
 //
-// X is the score's own denominator, so a point's height is exactly its x value
-// divided into the points earned -- the chart and the cards can never disagree.
-// In a windowed range that is the points available to complete in the window; on
-// Latest Run and All it is their total points possible.
+// X is total points possible across their projects -- the size of their book of
+// work. It is deliberately not the score's denominator in a windowed range,
+// where the score is measured against the points that were available to complete
+// inside the window (possible, less what was already earned at the baseline).
+// So in a windowed range the two axes have different denominators: x is the whole
+// job, y is this period's progress against the part of it that was open. The
+// tooltip states both, because the difference is not visible from the point
+// alone. On Latest Run and All there is no baseline and the two coincide.
 //
 // Log scale by default because the spread is extreme: on the 2026-11-17 run the
 // largest collector carried 10,452 points and the smallest 0.5, a ratio of about
@@ -2336,9 +2340,13 @@ function buildCollectorScatter(collectors, range) {
   if (!el) return;
   if (CH[id]) { CH[id].destroy(); delete CH[id]; }
 
-  // The volume axis has to be the denominator the score was computed from.
-  const volOf = c => range ? (c.available || 0) : (c.totalPossible || 0);
-  const earnOf = c => range ? (c.earned || 0) : (c.totalEarned || 0);
+  // Volume is possible points: the whole job, not the slice of it this period
+  // happened to expose.
+  const volOf   = c => c.totalPossible || 0;
+  // What the score itself was computed from, kept apart from volume so the
+  // tooltip can show the basis of the percentage rather than implying volume is it.
+  const scoreEarned   = c => range ? (c.earned || 0)    : (c.totalEarned || 0);
+  const scorePossible = c => range ? (c.available || 0) : (c.totalPossible || 0);
 
   const useLog = window._colScatterLog !== false;
   // A log axis cannot place zero. Those collectors are dropped from the plot and
@@ -2435,12 +2443,15 @@ function buildCollectorScatter(collectors, range) {
             title: items => cleanCollectorName(pts[items[0].dataIndex].c.name),
             label: item => {
               const p = pts[item.dataIndex];
-              const n = p.c.projects.length;
-              return [
-                `${p.y.toFixed(1)}% of ${Math.round(p.x).toLocaleString()} pts`,
-                `${Math.round(earnOf(p.c)).toLocaleString()} completed, ${Math.round(p.x - earnOf(p.c)).toLocaleString()} outstanding`,
-                `${n} project${n !== 1 ? 's' : ''}`
-              ];
+              const c = p.c;
+              const n = c.projects.length;
+              const outstanding = (c.totalPossible || 0) - (c.totalEarned || 0);
+              const lines = [`${p.y.toFixed(1)}% — ${Math.round(scoreEarned(c)).toLocaleString()} of ${Math.round(scorePossible(c)).toLocaleString()} pts${range ? ' this period' : ''}`];
+              // Only worth a second line when volume is not the score's own
+              // denominator, which is exactly when a range is selected.
+              if (range) lines.push(`${Math.round(p.x).toLocaleString()} pts possible in total`);
+              lines.push(`${Math.round(outstanding).toLocaleString()} pts outstanding · ${n} project${n !== 1 ? 's' : ''}`);
+              return lines;
             }
           }
         }
@@ -2448,13 +2459,13 @@ function buildCollectorScatter(collectors, range) {
       scales: {
         x: {
           type: useLog ? 'logarithmic' : 'linear',
-          title: { display: true, text: `Volume — total points${useLog ? ' (log scale)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          title: { display: true, text: `Volume — possible points${useLog ? ' (log scale)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
           ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => Number(v).toLocaleString() },
           grid: { color: 'rgba(58,110,90,.35)' },
         },
         y: {
           min: 0, max: 100,
-          title: { display: true, text: 'Score — % of those points completed', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          title: { display: true, text: 'Score — % completed in the selected period', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
           ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => v + '%' },
           grid: { color: 'rgba(58,110,90,.35)' },
         }
