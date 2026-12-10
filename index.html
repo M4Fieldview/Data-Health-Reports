@@ -305,6 +305,18 @@ body{background:var(--bg);color:var(--text);font-family:var(--sans);font-weight:
       </div>
       <div style="overflow-x:auto"><table class="tbl"><thead id="ab-thead"></thead><tbody id="ab-tbody"></tbody></table></div>
     </div>
+    <div class="cc" style="margin-top:16px">
+      <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+        <div class="cc-title" style="margin:0">Volume vs Confidence</div>
+        <div id="ab-scatter-note" style="font-family:var(--mono);font-size:12px;color:var(--muted)"></div>
+        <div style="margin-left:auto;display:flex;gap:4px">
+          <button class="sort-btn" id="ab-scatter-log" onclick="setAbScatterScale(true)" title="Spreads the small projects out; the volumes span several orders of magnitude">Log</button>
+          <button class="sort-btn" id="ab-scatter-lin" onclick="setAbScatterScale(false)" title="True proportional spacing, which crowds everything but the largest few together">Linear</button>
+          <button class="sort-btn" id="ab-scatter-big" onclick="setAbScatterBig(!window._abScatterBig)" title="Give the chart most of the screen height">Expand</button>
+        </div>
+      </div>
+      <div id="ab-scatter-wrap" style="height:500px"><canvas id="ab-scatter"></canvas></div>
+    </div>
   </div>
 </div>
 
@@ -978,6 +990,20 @@ function buildTab(pfx, type) {
   buildBarChart(pfx, ps);
   buildCatChart(pfx, ps);
   buildTable(pfx, ps);
+  // As-Builts only, below the table, over exactly the projects the table lists --
+  // so the Active within window and the project-manager filter both apply to it
+  // without the chart having to know about either.
+  if (pfx === 'ab') {
+    const wrap = document.getElementById('ab-scatter-wrap');
+    if (wrap) wrap.style.height = window._abScatterBig ? '82vh' : '500px';
+    const set = (id, on) => { const b = document.getElementById(id); if (b) b.classList.toggle('active', on); };
+    set('ab-scatter-log', window._abScatterLog !== false);
+    set('ab-scatter-lin', window._abScatterLog === false);
+    set('ab-scatter-big', !!window._abScatterBig);
+    const big = document.getElementById('ab-scatter-big');
+    if (big) big.textContent = window._abScatterBig ? 'Collapse' : 'Expand';
+    buildProjectScatter(ps);
+  }
 }
 
 function buildCards(pfx, ps) {
@@ -2316,70 +2342,52 @@ function renderManagers() {
     </div>`;
 }
 
-// ── Collector dispersion ──────────────────────────────────────────────────────
-// Volume against quality: how much work a collector is responsible for, against
-// the share of it they completed in the filtered period.
+// ── Dispersion: how well against how much ────────────────────────────────────
+// One renderer, used by the Collectors tab for people and by the As-Builts tab
+// for projects. The two differ only in what a point is and what its tooltip
+// says, so the axes, scales, median crosshair, labelling and collision handling
+// live here rather than in two copies that would drift apart.
 //
-// X is total points possible across their projects -- the size of their book of
-// work. It is deliberately not the score's denominator in a windowed range,
-// where the score is measured against the points that were available to complete
-// inside the window (possible, less what was already earned at the baseline).
-// So in a windowed range the two axes have different denominators: x is the whole
-// job, y is this period's progress against the part of it that was open. The
-// tooltip states both, because the difference is not visible from the point
-// alone. On Latest Run and All there is no baseline and the two coincide.
-//
-// Log scale by default because the spread is extreme: on the 2026-11-17 run the
-// largest collector carried 10,452 points and the smallest 0.5, a ratio of about
-// 21,000 to 1. On a linear axis all but a few points collapse onto the left edge.
+// Score runs across (linear, floor follows the data) and volume up (log by
+// default, 1-2-5 ticks). Volume is possible points: the whole job.
+// Each chart keeps its own scale and size, so changing one page's view does not
+// silently change the other's.
 window._colScatterLog = true;
-function setColScatterScale(log) { window._colScatterLog = !!log; renderCollectors(); }
-// Expanded height. Chart.js sizes to its container, and the container is rebuilt
-// by renderCollectors, so toggling this and re-rendering is all it takes.
 window._colScatterBig = false;
-function setColScatterBig(big) { window._colScatterBig = !!big; renderCollectors(); }
+function setColScatterScale(log) { window._colScatterLog = !!log; renderCollectors(); }
+function setColScatterBig(big)   { window._colScatterBig = !!big; renderCollectors(); }
 
-function buildCollectorScatter(collectors, range) {
-  const id = 'col-scatter';
-  const el = document.getElementById(id);
+window._abScatterLog = true;
+window._abScatterBig = false;
+function setAbScatterScale(log) { window._abScatterLog = !!log; buildTab('ab', 'asbuilt'); }
+function setAbScatterBig(big)   { window._abScatterBig = !!big; buildTab('ab', 'asbuilt'); }
+
+function drawDispersion(o) {
+  const el = document.getElementById(o.canvasId);
   if (!el) return;
-  if (CH[id]) { CH[id].destroy(); delete CH[id]; }
+  if (CH[o.canvasId]) { CH[o.canvasId].destroy(); delete CH[o.canvasId]; }
 
-  // Volume is possible points: the whole job, not the slice of it this period
-  // happened to expose.
-  const volOf   = c => c.totalPossible || 0;
-  // What the score itself was computed from, kept apart from volume so the
-  // tooltip can show the basis of the percentage rather than implying volume is it.
-  const scoreEarned   = c => range ? (c.earned || 0)    : (c.totalEarned || 0);
-  const scorePossible = c => range ? (c.available || 0) : (c.totalPossible || 0);
+  const useLog = o.log !== false;
+  // A log axis cannot place a zero, so those are dropped and counted in the
+  // caption rather than silently disappearing.
+  const kept = o.items.filter(it => o.volOf(it) > 0 || !useLog);
+  const dropped = o.items.length - kept.length;
+  const pts = kept.map(it => ({ x: o.scoreOf(it), y: o.volOf(it), it }));
 
-  const useLog = window._colScatterLog !== false;
-  // Volume is on the vertical now, so it is the vertical that a log scale cannot
-  // place a zero on. Those collectors are dropped from the plot and counted in
-  // the caption rather than silently disappearing.
-  const plotted = collectors.filter(c => volOf(c) > 0 || !useLog);
-  const dropped = collectors.length - plotted.length;
-  // Score across, volume up: the reading is "how well" against "how much".
-  const pts = plotted.map(c => ({ x: c.score, y: volOf(c), c }));
-
-  const note = document.getElementById('col-scatter-note');
+  const note = o.noteId && document.getElementById(o.noteId);
   if (note) {
     note.textContent = pts.length
-      ? `${pts.length} collector${pts.length !== 1 ? 's' : ''}` + (dropped ? ` · ${dropped} with no points not shown` : '')
-      : 'No collectors to plot';
+      ? `${pts.length} ${o.unit}${pts.length !== 1 ? 's' : ''}` + (dropped ? ` · ${dropped} with no points not shown` : '')
+      : `No ${o.unit}s to plot`;
   }
-
   if (!pts.length) return;
 
-  // Ticks on the 1-2-5 sequence rather than one per decade. Whole decades are
-  // perfectly even but far too coarse here: nearly every collector sits between
-  // 100 and 10,000, so a decade axis gave that span two gaps to resolve it and
-  // spent the rest of the length on empty margin.
-  //
-  // The bounds snap to the nearest step outside the data instead of the nearest
-  // decade, which removes the dead run below the smallest collector and above
-  // the largest.
-  const volsAll = pts.map(p => p.y).filter(v => v > 0);
+  // Ticks on the 1-2-5 sequence rather than one per decade. Decades are
+  // perfectly even and far too coarse here: most of the population sits inside
+  // two of them, which would leave that span two gaps to resolve it. Bounds snap
+  // to the nearest step outside the data, not the nearest decade, so there is no
+  // dead run at either end.
+  const vols = pts.map(p => p.y).filter(v => v > 0);
   const step125 = (v, up) => {
     const e = Math.floor(Math.log10(v));
     const base = Math.pow(10, e);
@@ -2390,10 +2398,8 @@ function buildCollectorScatter(collectors, range) {
     for (const x of steps) if (x <= m + 1e-9) r = x;
     return r * base;
   };
-  const dataLo = volsAll.length ? Math.min(...volsAll) : 1;
-  const dataHi = volsAll.length ? Math.max(...volsAll) : 10;
-  const volLo = step125(dataLo, false);
-  const volHi = step125(dataHi, true);
+  const volLo = step125(vols.length ? Math.min(...vols) : 1, false);
+  const volHi = step125(vols.length ? Math.max(...vols) : 10, true);
   const seqFor = mult => {
     const out = [];
     for (let e = Math.floor(Math.log10(volLo)); e <= Math.ceil(Math.log10(volHi)); e++) {
@@ -2404,9 +2410,7 @@ function buildCollectorScatter(collectors, range) {
     }
     return out.sort((a, b) => a - b);
   };
-  // Thin the sequence as the span widens so the labels cannot overlap. The
-  // vertical takes more ticks than the horizontal did, since they stack rather
-  // than run side by side.
+  // Thinned as the span widens so labels cannot overlap.
   let volTicks = seqFor([1, 2, 5]);
   if (volTicks.length > 16) volTicks = seqFor([1, 5]);
   if (volTicks.length > 16) volTicks = seqFor([1]);
@@ -2423,35 +2427,29 @@ function buildCollectorScatter(collectors, range) {
     return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
   };
   const medScore = med(pts.map(p => p.x));
-  const medVol   = med(pts.map(p => p.y));
+  const medVol = med(pts.map(p => p.y));
 
-  // Names on every point would be unreadable at 30-odd collectors, so only the
-  // weakest few are labelled -- they are the ones worth identifying without a
-  // hover. Everything else is one hover or click away.
-  const label = new Set([...pts].sort((a, b) => a.x - b.x).slice(0, 5).map(p => p.c.name));
-
+  // Only the weakest few are named. Labels on every point would be unreadable,
+  // and these are the ones worth identifying without a hover.
+  const label = new Set([...pts].sort((a, b) => a.x - b.x).slice(0, o.labels || 5).map(p => o.nameOf(p.it)));
   const fmtVol = n => n >= 1000000 ? (n / 1000000) + 'M' : n >= 1000 ? (n / 1000) + 'K' : String(n);
 
   const guides = {
-    id: 'colScatterGuides',
+    id: 'dispersionGuides',
     afterDatasetsDraw(chart) {
       const { ctx, chartArea: area, scales } = chart;
       if (!area) return;
       ctx.save();
-      // Median crosshair: the quadrants are what make this readable as dispersion
-      // rather than a cloud. With score across and volume up, high volume and a
-      // low score is top-left and is the costly case.
+      // Median crosshair. The quadrants are what make this readable as dispersion
+      // rather than a cloud: high volume with a low score is top-left, the costly
+      // corner.
       ctx.strokeStyle = 'rgba(255,255,255,.18)';
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1;
       const px = scales.x.getPixelForValue(medScore);
       const py = scales.y.getPixelForValue(medVol);
-      if (px >= area.left && px <= area.right) {
-        ctx.beginPath(); ctx.moveTo(px, area.top); ctx.lineTo(px, area.bottom); ctx.stroke();
-      }
-      if (py >= area.top && py <= area.bottom) {
-        ctx.beginPath(); ctx.moveTo(area.left, py); ctx.lineTo(area.right, py); ctx.stroke();
-      }
+      if (px >= area.left && px <= area.right) { ctx.beginPath(); ctx.moveTo(px, area.top); ctx.lineTo(px, area.bottom); ctx.stroke(); }
+      if (py >= area.top && py <= area.bottom) { ctx.beginPath(); ctx.moveTo(area.left, py); ctx.lineTo(area.right, py); ctx.stroke(); }
       ctx.setLineDash([]);
       ctx.fillStyle = 'rgba(238,238,238,.45)';
       ctx.font = '11px ui-monospace, monospace';
@@ -2465,19 +2463,16 @@ function buildCollectorScatter(collectors, range) {
       ctx.font = '12px Outfit, system-ui, sans-serif';
       ctx.fillStyle = 'rgba(238,238,238,.85)';
       ctx.textBaseline = 'middle';
-      // Two collectors with similar volume and score printed their names on top of
-      // each other. Each label takes the first free slot of a few candidates, and
-      // is dropped rather than drawn illegibly over another one.
+      // Each label takes the first free slot of a few candidates, and is dropped
+      // rather than drawn illegibly over one already placed.
       const placed = [];
-      const clear = box => !placed.some(b =>
-        box.l < b.r + 2 && box.r + 2 > b.l && box.t < b.b + 2 && box.b + 2 > b.t);
+      const clear = box => !placed.some(b => box.l < b.r + 2 && box.r + 2 > b.l && box.t < b.b + 2 && box.b + 2 > b.t);
       chart.getDatasetMeta(0).data.forEach((pt, i) => {
         const p = pts[i];
-        if (!p || !label.has(p.c.name)) return;
-        const name = cleanCollectorName(p.c.name);
+        if (!p || !label.has(o.nameOf(p.it))) return;
+        const name = o.labelOf ? o.labelOf(p.it) : o.nameOf(p.it);
         const w = ctx.measureText(name).width;
-        const cands = [[8, 0], [-8, 0], [8, -14], [-8, -14], [8, 14], [-8, 14]];
-        for (const [dx, dy] of cands) {
+        for (const [dx, dy] of [[8, 0], [-8, 0], [8, -14], [-8, -14], [8, 14], [-8, 14]]) {
           const left = dx > 0 ? pt.x + dx : pt.x + dx - w;
           const box = { l: left, r: left + w, t: pt.y + dy - 7, b: pt.y + dy + 7 };
           if (box.l < area.left || box.r > area.right || box.t < area.top || box.b > area.bottom) continue;
@@ -2492,7 +2487,7 @@ function buildCollectorScatter(collectors, range) {
     }
   };
 
-  CH[id] = new Chart(el, {
+  CH[o.canvasId] = new Chart(el, {
     type: 'scatter',
     data: {
       datasets: [{
@@ -2508,26 +2503,15 @@ function buildCollectorScatter(collectors, range) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      onClick: (e, els) => { if (els.length) openCollectorPanel(pts[els[0].index].c); },
+      onClick: (e, els) => { if (els.length && o.onPick) o.onPick(pts[els[0].index].it); },
       onHover: (e, els) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; },
       plugins: {
         legend: { display: false },
         tooltip: {
           ...TIP(),
           callbacks: {
-            title: items => cleanCollectorName(pts[items[0].dataIndex].c.name),
-            label: item => {
-              const p = pts[item.dataIndex];
-              const c = p.c;
-              const n = c.projects.length;
-              const outstanding = (c.totalPossible || 0) - (c.totalEarned || 0);
-              const lines = [`${p.x.toFixed(1)}% — ${Math.round(scoreEarned(c)).toLocaleString()} of ${Math.round(scorePossible(c)).toLocaleString()} pts${range ? ' this period' : ''}`];
-              // Only worth a second line when volume is not the score's own
-              // denominator, which is exactly when a range is selected.
-              if (range) lines.push(`${Math.round(p.y).toLocaleString()} pts possible in total`);
-              lines.push(`${Math.round(outstanding).toLocaleString()} pts outstanding · ${n} project${n !== 1 ? 's' : ''}`);
-              return lines;
-            }
+            title: items => (o.labelOf ? o.labelOf(pts[items[0].dataIndex].it) : o.nameOf(pts[items[0].dataIndex].it)),
+            label: item => o.tipLines(pts[item.dataIndex].it, pts[item.dataIndex]),
           }
         }
       },
@@ -2535,7 +2519,7 @@ function buildCollectorScatter(collectors, range) {
         x: {
           type: 'linear',
           min: scoreMin, max: 100,
-          title: { display: true, text: 'Score — % completed in the selected period', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          title: { display: true, text: o.xTitle || 'Score — %', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
           ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => v + '%' },
           grid: { color: 'rgba(58,110,90,.35)' },
         },
@@ -2543,20 +2527,74 @@ function buildCollectorScatter(collectors, range) {
           type: useLog ? 'logarithmic' : 'linear',
           ...(useLog ? { min: volLo, max: volHi } : {}),
           title: { display: true, text: `Volume — possible points${useLog ? ' (log scale)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
-          // Chart.js otherwise fills a log axis with every minor step it can fit,
-          // which is what made the labels crowd together in the first place.
+          // Chart.js otherwise fills a log axis with every minor step it can fit.
           afterBuildTicks: useLog ? axis => { axis.ticks = volTicks.map(v => ({ value: v })); } : undefined,
-          ticks: {
-            color: '#eeeeee',
-            font: { family: 'Outfit', size: 12 },
-            autoSkip: false,
-            callback: v => fmtVol(Number(v)),
-          },
+          ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, autoSkip: false, callback: v => fmtVol(Number(v)) },
           grid: { color: 'rgba(58,110,90,.35)' },
         }
       }
     },
     plugins: [guides]
+  });
+}
+
+function buildCollectorScatter(collectors, range) {
+  // Volume is possible points: the whole job, not the slice of it this period
+  // happened to expose. The score's own basis is kept separate so the tooltip
+  // can show it rather than implying volume is it.
+  const scoreEarned   = c => range ? (c.earned || 0)    : (c.totalEarned || 0);
+  const scorePossible = c => range ? (c.available || 0) : (c.totalPossible || 0);
+  drawDispersion({
+    canvasId: 'col-scatter',
+    noteId: 'col-scatter-note',
+    unit: 'collector',
+    items: collectors,
+    log: window._colScatterLog !== false,
+    volOf: c => c.totalPossible || 0,
+    scoreOf: c => c.score,
+    nameOf: c => c.name,
+    labelOf: c => cleanCollectorName(c.name),
+    xTitle: 'Score — % completed in the selected period',
+    onPick: c => openCollectorPanel(c),
+    tipLines: (c, p) => {
+      const n = c.projects.length;
+      const outstanding = (c.totalPossible || 0) - (c.totalEarned || 0);
+      const lines = [`${p.x.toFixed(1)}% — ${Math.round(scoreEarned(c)).toLocaleString()} of ${Math.round(scorePossible(c)).toLocaleString()} pts${range ? ' this period' : ''}`];
+      // Only worth a second line when volume is not the score's own denominator,
+      // which is exactly when a range is selected.
+      if (range) lines.push(`${Math.round(p.y).toLocaleString()} pts possible in total`);
+      lines.push(`${Math.round(outstanding).toLocaleString()} pts outstanding · ${n} project${n !== 1 ? 's' : ''}`);
+      return lines;
+    }
+  });
+}
+
+// Projects rather than people. A project's confidence score is already its
+// earned over its possible, so volume here is the score's own denominator and
+// the two axes cannot disagree.
+function buildProjectScatter(ps) {
+  drawDispersion({
+    canvasId: 'ab-scatter',
+    noteId: 'ab-scatter-note',
+    unit: 'project',
+    items: ps,
+    log: window._abScatterLog !== false,
+    volOf: p => p.total_possible || 0,
+    scoreOf: p => p.confidence_pct,
+    nameOf: p => p.name,
+    xTitle: 'Confidence — % of possible points earned',
+    onPick: p => openPanel(p),
+    tipLines: (p) => {
+      const earned = p.total_earned || 0;
+      const possible = p.total_possible || 0;
+      const mgr = typeof pmLabel === 'function' ? pmLabel(p) : '';
+      const lines = [
+        `${p.confidence_pct}% — ${Math.round(earned).toLocaleString()} of ${Math.round(possible).toLocaleString()} pts`,
+        `${Math.round(possible - earned).toLocaleString()} pts outstanding`
+      ];
+      if (mgr) lines.push(mgr);
+      return lines;
+    }
   });
 }
 
