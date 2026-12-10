@@ -2075,7 +2075,13 @@ function renderCollectors() {
           <button class="sort-btn${window._colScatterLog === false ? ' active' : ''}" onclick="setColScatterScale(false)" title="True proportional spacing, which crowds everyone but the largest few to the left">Linear</button>
         </div>
       </div>
-      <div style="height:520px"><canvas id="col-scatter"></canvas></div>
+      <!-- The canvas is taller than most viewports on purpose: with a fixed 0-100
+           axis the scores pile into the top band, and only pixels separate them.
+           The wrapper scrolls when the screen cannot show it all, and min-width
+           keeps the x axis legible on a narrow screen rather than compressing it. -->
+      <div style="max-height:72vh;overflow:auto">
+        <div style="height:900px;min-width:820px"><canvas id="col-scatter"></canvas></div>
+      </div>
     </div>
     <div class="col-grid">${cards}</div>
     <div style="font-size:12px;color:var(--muted);font-style:italic;margin-top:4px">
@@ -2364,14 +2370,6 @@ function buildCollectorScatter(collectors, range) {
 
   if (!pts.length) return;
 
-  // Scores cluster hard against 100, so a fixed 0-100 axis spends most of the
-  // canvas on empty space and squashes the part anyone reads. The floor drops to
-  // the next multiple of five below the weakest score, which is a real cut to the
-  // axis -- it exaggerates the gaps between points, so the lowest tick is always
-  // drawn and is never 0 unless the data reaches it.
-  const loScore = Math.min(...pts.map(p => p.y));
-  const yMin = Math.max(0, Math.floor((loScore - 4) / 5) * 5);
-
   const xs = pts.map(p => p.x).sort((a, b) => a - b);
   const ys = pts.map(p => p.y).sort((a, b) => a - b);
   const med = arr => arr.length % 2 ? arr[(arr.length - 1) / 2] : (arr[arr.length / 2 - 1] + arr[arr.length / 2]) / 2;
@@ -2486,7 +2484,10 @@ function buildCollectorScatter(collectors, range) {
           grid: { color: 'rgba(58,110,90,.35)' },
         },
         y: {
-          min: yMin, max: 100,
+          // Fixed 0-100. Cutting the axis to fit the data spreads the points but
+          // exaggerates the gaps between them, and a 95 against a 99 then looks
+          // like a real difference. The room comes from the canvas instead.
+          min: 0, max: 100,
           title: { display: true, text: 'Score — % completed in the selected period', color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
           ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => v + '%' },
           grid: { color: 'rgba(58,110,90,.35)' },
