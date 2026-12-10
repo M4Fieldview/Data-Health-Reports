@@ -2075,13 +2075,7 @@ function renderCollectors() {
           <button class="sort-btn${window._colScatterLog === false ? ' active' : ''}" onclick="setColScatterScale(false)" title="True proportional spacing, which crowds everyone but the largest few to the left">Linear</button>
         </div>
       </div>
-      <!-- The canvas is taller than most viewports on purpose: with a fixed 0-100
-           axis the scores pile into the top band, and only pixels separate them.
-           The wrapper scrolls when the screen cannot show it all, and min-width
-           keeps the x axis legible on a narrow screen rather than compressing it. -->
-      <div style="max-height:72vh;overflow:auto">
-        <div style="height:900px;min-width:820px"><canvas id="col-scatter"></canvas></div>
-      </div>
+      <div style="height:500px"><canvas id="col-scatter"></canvas></div>
     </div>
     <div class="col-grid">${cards}</div>
     <div style="font-size:12px;color:var(--muted);font-style:italic;margin-top:4px">
@@ -2370,6 +2364,14 @@ function buildCollectorScatter(collectors, range) {
 
   if (!pts.length) return;
 
+  // Whole decades either side of the data, so a log axis starts and ends on a
+  // tick and every interval on screen is the same width. Without this the ticks
+  // land wherever the data happens to fall -- 20, 30, 40, 50, 70, 100, 150 -- and
+  // the gaps between labels are all different.
+  const volsAll = pts.map(p => p.x).filter(v => v > 0);
+  const decLo = volsAll.length ? Math.pow(10, Math.floor(Math.log10(Math.min(...volsAll)))) : 1;
+  const decHi = volsAll.length ? Math.pow(10, Math.ceil(Math.log10(Math.max(...volsAll)))) : 10;
+
   const xs = pts.map(p => p.x).sort((a, b) => a - b);
   const ys = pts.map(p => p.y).sort((a, b) => a - b);
   const med = arr => arr.length % 2 ? arr[(arr.length - 1) / 2] : (arr[arr.length / 2 - 1] + arr[arr.length / 2]) / 2;
@@ -2479,8 +2481,30 @@ function buildCollectorScatter(collectors, range) {
       scales: {
         x: {
           type: useLog ? 'logarithmic' : 'linear',
-          title: { display: true, text: `Volume — possible points${useLog ? ' (log scale)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
-          ticks: { color: '#eeeeee', font: { family: 'Outfit', size: 12 }, callback: v => Number(v).toLocaleString() },
+          ...(useLog ? { min: decLo, max: decHi } : {}),
+          title: { display: true, text: `Volume — possible points${useLog ? ' (log scale, ×10 per step)' : ''}`, color: '#eeeeee', font: { family: 'Outfit', size: 13 } },
+          // One tick per decade. Chart.js otherwise fills a log axis with every
+          // minor step it can fit, which is what made the labels crowd together.
+          afterBuildTicks: useLog ? axis => {
+            const out = [];
+            for (let e = Math.round(Math.log10(decLo)); e <= Math.round(Math.log10(decHi)); e++) {
+              out.push({ value: Math.pow(10, e) });
+            }
+            axis.ticks = out;
+          } : undefined,
+          ticks: {
+            color: '#eeeeee',
+            font: { family: 'Outfit', size: 12 },
+            autoSkip: false,
+            maxRotation: 0,
+            callback: v => {
+              const n = Number(v);
+              if (n >= 1000000) return (n / 1000000) + 'M';
+              if (n >= 1000) return (n / 1000) + 'K';
+              if (n >= 1) return String(n);
+              return String(n);           // sub-point volumes do exist: 0.5 pts
+            }
+          },
           grid: { color: 'rgba(58,110,90,.35)' },
         },
         y: {
